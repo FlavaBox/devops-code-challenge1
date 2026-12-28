@@ -1,59 +1,56 @@
-# Overview
-This repository contains a React frontend, and an Express backend that the frontend connects to.
+# DevOps Code Challenge 1 — Containerized Full-Stack App on AWS ECS
 
-# Objective
-Deploy the frontend and backend to somewhere publicly accessible over the internet. The AWS Free Tier should be more than sufficient to run this project, but you may use any platform and tooling you'd like for your solution.
+Full-stack React + Node.js/Express application containerized with Docker, provisioned on AWS with Terraform, deployed via Jenkins CI/CD (`main`) and GitHub Actions OIDC GitOps (`gitops`), and validated with load-tested ECS Fargate auto scaling.
 
-Fork this repo as a base. You may change any code in this repository to suit the infrastructure you build in this code challenge.
+## Architecture
+- **Frontend:** React SPA served on port `3000` on AWS ECS Fargate (private subnets)
+- **Backend:** Node.js/Express API returning a UUID on port `8080` on AWS ECS Fargate (private subnets)
+- **Networking:** Custom VPC (`10.0.0.0/16`) across two Availability Zones in `us-east-1` with public/private subnets, NAT Gateways, and an Application Load Balancer (ALB) routing `/` to the frontend and `/api/*` to the backend
+- **Container Registry:** Amazon ECR repositories for frontend and backend images
+- **CI/CD (`main` branch):** Jenkins running in Docker on an EC2 instance with a GitHub webhook (`Jenkinsfile` builds, pushes to ECR, and forces ECS deployments)
+- **GitOps (`gitops` branch):** GitHub Actions workflow (`.github/workflows/deploy.yml`) authenticating to AWS via IAM OIDC (no static AWS keys) to build, push to ECR, and deploy to ECS
 
-# Submission
-1. A github repo that has been forked from this repo with all your code.
-2. Modify this README file with instructions for:
-* Any tools needed to deploy your infrastructure
-* All the steps needed to repeat your deployment process
-* URLs to the your deployed frontend.
-
-# Evaluation
-You will be evaluated on the ease to replicate your infrastructure. This is a combination of quality of the instructions, as well as any scripts to automate the overall setup process.
-
-# Setup your environment
-Install nodejs. Binaries and installers can be found on nodejs.org.
-https://nodejs.org/en/download/
-
-For macOS or Linux, Nodejs can usually be found in your preferred package manager.
-https://nodejs.org/en/download/package-manager/
-
-Depending on the Linux distribution, the Node Package Manager `npm` may need to be installed separately.
-
-# Running the project
-The backend and the frontend will need to run on separate processes. The backend should be started first.
-```
+## Local Setup (Docker)
+```bash
+# Build and run backend
 cd backend
-npm ci
-npm start
+docker build -t backend:latest .
+docker run -d -p 8080:8080 --name backend backend:latest
+
+# Build and run frontend
+cd ../frontend
+docker build -t frontend:latest .
+docker run -d -p 3000:3000 --name frontend frontend:latest
 ```
-The backend should response to a GET request on `localhost:8080`.
+Open `http://localhost:3000` to verify `SUCCESS` and a generated UUID.
 
-With the backend started, the frontend can be started.
+## Terraform Infrastructure (`us-east-1`)
+```bash
+cd terraform
+terraform init
+terraform plan
+terraform apply
 ```
-cd frontend
-npm ci
-npm start
+Key outputs include the ALB DNS name, ECR repository URLs, ECS cluster/service names, and Jenkins EC2 public IP. Update `backend/config.js` (`CORS_ORIGIN`) and `frontend/src/config.js` (`API_URL`, including the trailing `/api/` to match the ALB `/api/*` listener rule) with the ALB DNS name before pushing.
+
+## Jenkins Setup (`main` branch)
+1. SSH into the Jenkins EC2 instance and run Jenkins in Docker with the host Docker socket mounted and AWS CLI + Docker CLI installed inside the container.
+2. Install Pipeline, Git, Docker Pipeline, and AWS plugins, and configure GitHub credentials plus a GitHub webhook pointing to `http://<JENKINS_PUBLIC_IP>:8080/github-webhook/`.
+3. Push to `main` to trigger automated Docker builds, ECR pushes, and ECS Fargate rolling deployments.
+
+## GitOps Setup (`gitops` branch)
+- Configured an AWS IAM OIDC identity provider (`https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`) and an IAM role scoped to the repository's `gitops` branch (`sub` claim) with ECR and ECS permissions.
+- Pushing to `gitops` runs `.github/workflows/deploy.yml` in GitHub Actions to build, push to ECR, and update both ECS services without storing long-lived AWS credentials.
+
+## Load Testing & Auto Scaling Results
+- **Policy:** ECS Target Tracking Auto Scaling on average CPU utilization (`50%` target, `min_tasks = 1`, `max_tasks = 4`).
+- **Load test:** Ran `siege` in benchmark mode via Docker from the Jenkins EC2 against `http://<ALB_DNS>` (`-b -c 200 -t 4M` across parallel containers).
+- **Result:** Frontend CPU crossed the target threshold, CloudWatch `AlarmHigh` triggered, and ECS automatically scaled out additional frontend Fargate tasks before scaling back in once load ended.
+
+## Teardown
+Empty the ECR repositories (if images are present), then run:
+```bash
+cd terraform
+terraform destroy
 ```
-The frontend can be accessed at `localhost:3000`. If the frontend successfully connects to the backend, a message saying "SUCCESS" followed by a guid should be displayed on the screen.  If the connection failed, an error message will be displayed on the screen.
-
-# Configuration
-The frontend has a configuration file at `frontend/src/config.js` that defines the URL to call the backend. This URL is used on `frontend/src/App.js#12`, where the front end will make the GET call during the initial load of the page.
-
-The backend has a configuration file at `backend/config.js` that defines the host that the frontend will be calling from. This URL is used in the `Access-Control-Allow-Origin` CORS header, read in `backend/index.js#14`
-
-# Optional Extras
-The core requirement for this challenge is to get the provided application up and running for consumption over the public internet. That being said, there are some opportunities in this code challenge to demonstrate your skill sets that are above and beyond the core requirement.
-
-A few examples of extras for this coding challenge:
-1. Dockerizing the application
-2. Scripts to set up the infrastructure
-3. Providing a pipeline for the application deployment
-4. Running the application in a serverless environment
-
-This is not an exhaustive list of extra features that could be added to this code challenge. At the end of the day, this section is for you to demonstrate any skills you want to show that’s not captured in the core requirement.
+Verify in the AWS Console (`us-east-1`) that no EC2 instances, NAT Gateways, Elastic IPs, or Load Balancers remain.
